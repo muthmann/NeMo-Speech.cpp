@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -112,6 +113,7 @@ struct Outcome {
     bool ok = false;
     int status = 0;
     bool limit = false;  // AudioLimitError
+    std::optional<double> seconds;  // AudioLimitError::audio_seconds
     std::string message;
     audio::DecodedAudio audio;
 };
@@ -126,6 +128,7 @@ decode(const std::string& bytes, const audio::IngestOptions& options = {}) {
     catch (const audio::AudioLimitError& e) {
         o.status = e.http_status();
         o.limit = true;
+        o.seconds = e.audio_seconds();
         o.message = e.what();
     }
     catch (const audio::AudioError& e) {
@@ -389,10 +392,14 @@ integer_wav_tests() {
         check(
             !o.ok && o.status == 400 && o.message == "audio exceeds configured limit",
             "too long before decoding");
+        check(o.seconds && *o.seconds == 1002.0 / 16000, "too long before decoding: its length");
         o = decode(wav16(1, 8000, std::vector<int16_t>(501)), small);
         check(
             !o.ok && o.status == 400 && o.message == "audio exceeds configured limit",
             "too long after resampling");
+        check(
+            o.seconds && std::fabs(*o.seconds - 501.0 / 8000) < 1e-3,
+            "too long after resampling: its length");
         o = decode(wav16(1, 16000, std::vector<int16_t>(1000)), small);
         check(o.ok && o.audio.samples.size() == 1000, "exactly at the cap passes");
         // the passthrough path only pre-checks (max + 1); the duration limit then applies
@@ -421,10 +428,14 @@ compressed_limit_tests() {
     check(
         !o.ok && o.limit && o.status == 400 && o.message == "audio is 2.0 s, the limit is 1 s",
         "FLAC over the limit is rejected from its header");
+    check(
+        o.seconds && *o.seconds == 8 * 4096 / 16000.0,
+        "FLAC over the limit: its length from the header");
     o = decode(constant_flac({0}, 8, 0), second);
     check(
         !o.ok && o.limit && o.status == 400 && o.message == "audio exceeds configured limit",
         "FLAC without a declared length stops at the limit");
+    check(!o.seconds, "FLAC without a declared length: its length is unknown");
     // 61 minutes of silence in under 200 KB: the upload limits reject it from its header, and
     // without a declared length decoding stops at the limit (a minute here)
     const int frames = 61 * 60 * 16000 / 4096 + 1;
@@ -450,6 +461,7 @@ compressed_limit_tests() {
     check(
         !o.ok && o.limit && o.status == 400 && o.message == "audio is 2.0 s, the limit is 1 s",
         "an 8-bit WAV over the limit is rejected before decoding");
+    check(o.seconds && *o.seconds == 2.0, "an 8-bit WAV over the limit: its length");
     o = decode(u8wav, audio::IngestOptions::local_file());
     check(o.ok && o.audio.samples.size() == 2 * 16000, "a local 8-bit WAV decodes whole");
 }

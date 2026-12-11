@@ -61,6 +61,49 @@ def wait_for_log_entry(log_file, start: int, marker: bytes, timeout: float) -> b
     return False
 
 
+def flac_header(seconds: int) -> bytes:
+    """A 16 kHz mono 16-bit FLAC with only a STREAMINFO block declaring `seconds` of audio."""
+    info = (16000 << 44) | (0 << 41) | (15 << 36) | (seconds * 16000)
+    return (
+        b"fLaC"
+        + b"\x80\x00\x00\x22"  # last metadata block: STREAMINFO, 34 bytes
+        + b"\x10\x00\x10\x00"  # block sizes 4096..4096
+        + bytes(6)  # frame sizes unknown
+        + info.to_bytes(8, "big")
+        + bytes(16)  # MD5 unknown
+    )
+
+
+def test_upload_limits(client, base: str, headers: dict) -> None:
+    health = client.get(f"{base}/health").json()
+    limits = health.get("limits", {})
+    require(
+        isinstance(limits.get("max_audio_seconds"), int) and limits["max_audio_seconds"] > 0,
+        "/health limits.max_audio_seconds",
+    )
+    require(
+        isinstance(limits.get("max_request_bytes"), int) and limits["max_request_bytes"] > 0,
+        "/health limits.max_request_bytes",
+    )
+    models = client.get(f"{base}/v1/models", headers=headers).json()
+    require(models.get("limits") == limits, "/v1/models limits match /health")
+    # The declared length alone is over the limit: rejected before anything is decoded.
+    too_long = limits["max_audio_seconds"] + 1
+    response = client.post(
+        f"{base}/v1/audio/transcriptions",
+        headers=headers,
+        files={"file": ("long.flac", flac_header(too_long), "audio/flac")},
+    )
+    require(response.status_code == 413, f"over-long upload status: {response.status_code}")
+    error = response.json()["error"]
+    require(error.get("type") == "audio_too_long", f"over-long upload error: {error}")
+    require(
+        error.get("max_audio_seconds") == limits["max_audio_seconds"]
+        and abs(error.get("audio_seconds", 0) - too_long) < 1e-6,
+        f"over-long upload durations: {error}",
+    )
+
+
 def test_javascript_client(args: argparse.Namespace, base: str, api_key: str) -> None:
     javascript = (args.node, args.openai_js_package, args.openai_js_example)
     if not any(javascript):
@@ -217,6 +260,7 @@ def main() -> None:
             missing_route.json()["error"]["type"] == "invalid_request_error",
             "unknown API route error envelope",
         )
+        test_upload_limits(client, base, headers)
         preflight = client.options(
             f"{base}/v1/audio/transcriptions",
             headers={"Origin": "https://client.example"},

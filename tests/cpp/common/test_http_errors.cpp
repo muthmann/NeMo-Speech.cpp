@@ -43,6 +43,35 @@ main() {
 #endif
     expect(std::runtime_error("engine"), 500, "server_error", "internal_error");
     expect(42, 500, "server_error", "internal_error");
+
+    // HTTP upload routes: audio over --max-audio-seconds is 413 audio_too_long with both lengths
+    using nemo_speech::http::audio_too_long;
+    const auto known = audio_too_long(
+        std::make_exception_ptr(nemo_speech::audio::AudioLimitError("x.wav: too long", 8.25)), 5);
+    if (!known || known->status != 413 || known->type != "audio_too_long" ||
+        known->max_audio_seconds != 5 || known->audio_seconds != 8.25 ||
+        known->message != "audio is 8.2 s long; this server accepts at most 5 s per upload") {
+        std::cerr << "FAIL: audio_too_long with a known length\n";
+        ++failures;
+    }
+    const auto unknown = audio_too_long(
+        std::make_exception_ptr(nemo_speech::audio::AudioLimitError("x.flac: too long")), 5);
+    if (!unknown || unknown->audio_seconds != 5 ||
+        unknown->message != "audio is longer than this server's limit of 5 s per upload") {
+        std::cerr << "FAIL: audio_too_long with an unknown length\n";
+        ++failures;
+    }
+    if (audio_too_long(std::make_exception_ptr(std::invalid_argument("bad")), 5) ||
+        audio_too_long(
+            std::make_exception_ptr(nemo_speech::audio::AudioError(422, "undecodable")), 5)) {
+        std::cerr << "FAIL: audio_too_long matched another error\n";
+        ++failures;
+    }
+    if (nemo_speech::http::request_too_large_message(1048576) !=
+        "request body exceeds this server's limit of 1048576 bytes (1 MiB)") {
+        std::cerr << "FAIL: request_too_large_message\n";
+        ++failures;
+    }
     if (failures == 0)
         std::cout << "HTTP request-error mapping passed\n";
     return failures == 0 ? 0 : 1;

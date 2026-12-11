@@ -12,6 +12,14 @@ follows the same conventions:
   Invalid requests return 400 (`invalid_request_error`), a full request queue 429
   (`rate_limit_error`), a shutting-down engine 503 and other failures 500 (`server_error`); the
   Riva gRPC server and the CLI use the same classes.
+- **Upload limits**: `GET /health` and `GET /v1/models` report
+  `"limits": {"max_audio_seconds": N, "max_request_bytes": N}` (`--max-audio-seconds`,
+  `--max-upload-mb`). The multipart audio routes (transcriptions, translations, speech
+  translations, diarizations, speaker embeddings) answer audio longer than `max_audio_seconds`
+  with 413 and
+  `{"error": {"message": "...", "type": "audio_too_long", "param": "file", "max_audio_seconds": 3600, "audio_seconds": 5400.0}}`,
+  and a body over `max_request_bytes` with 413 and `"type": "request_too_large"` plus
+  `max_request_bytes`. Clients can split longer recordings before uploading.
 - **Audio uploads**: multipart form with the uncompressed RIFF/WAVE file in
   `file`. Mono or stereo PCM16 and float32 WAVs at 8-96 kHz are accepted;
   stereo is downmixed to mono.
@@ -30,9 +38,9 @@ OpenAI Realtime API.
 | Method + path | Purpose |
 |---|---|
 | `GET /` | bundled playground UI |
-| `GET /health`, `GET /ready` | compact health status (`{"status": "ok", ...}`) / detailed readiness (`{"ready": true, ...}`) |
+| `GET /health`, `GET /ready` | compact health status (`{"status": "ok", "version": ..., "limits": {...}}`) / detailed readiness (`{"ready": true, ...}`) |
 | `GET /version` | build version |
-| `GET /v1/models` | loaded models and capabilities |
+| `GET /v1/models` | loaded models and capabilities, plus the upload `limits` |
 | `GET /v1/realtime/health` | VoiceChat WebSocket readiness |
 
 ## POST /v1/audio/transcriptions

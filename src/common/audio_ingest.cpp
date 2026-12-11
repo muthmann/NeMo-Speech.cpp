@@ -10,6 +10,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <optional>
 
 #include "audio_ingest_detail.h"
 #include "audio_resampler.h"
@@ -27,9 +28,12 @@ fail(int status, const std::string& message) {
     throw AudioError(status, message);
 }
 
+// `seconds`: the upload's own length, when known.
 [[noreturn]] void
-over_limit(const std::string& message = "audio exceeds configured limit") {
-    throw AudioLimitError(message);
+over_limit(
+    std::optional<double> seconds = {},
+    const std::string& message = "audio exceeds configured limit") {
+    throw AudioLimitError(message, seconds);
 }
 
 [[noreturn]] void
@@ -157,7 +161,7 @@ check_duration(double seconds, const IngestOptions& options) {
         std::snprintf(
             buf, sizeof(buf), "audio is %.1f s, the limit is %.0f s", seconds,
             options.max_duration_seconds);
-        over_limit(buf);
+        over_limit(seconds, buf);
     }
 }
 
@@ -200,7 +204,7 @@ decode_integer_wav(const StrictWav& w, size_t frame_bytes, const IngestOptions& 
     const size_t frames = w.data_len / frame_bytes;
     // Bound the upload before decoding: max_samples * rate / 16000 + 1 source frames (saturating).
     if (static_cast<uint64_t>(frames) > max_sample_frames(options, w.sample_rate))
-        over_limit();
+        over_limit(static_cast<double>(frames) / w.sample_rate);
     const bool passthrough = w.canonical_header && w.format == kPcm && w.channels == 1 &&
                              w.sample_rate == kTargetRate && w.bits == 16;
     if (passthrough && frames < options.min_samples)
@@ -226,7 +230,7 @@ decode_integer_wav(const StrictWav& w, size_t frame_bytes, const IngestOptions& 
     // The passthrough path has only the pre-check above (max + 1 frames); the duration limit covers
     // the rest.
     if (!passthrough && samples.size() > options.max_samples)
-        over_limit();
+        over_limit(static_cast<double>(samples.size()) / kTargetRate);
     if (samples.size() < options.min_samples)
         too_short();
     return finish(std::move(samples), static_cast<int>(w.sample_rate), w.channels, how, options);
@@ -349,9 +353,12 @@ decode_any(
         fail(422, "invalid or unsupported audio file");
     if (pcm.over_limit) {
         // the stream's own length when its header gives one, the plain limit otherwise
-        if (pcm.total_frames > 0)
-            check_duration(static_cast<double>(pcm.total_frames) / pcm.sample_rate, options);
-        over_limit();
+        std::optional<double> seconds;
+        if (pcm.total_frames > 0 && pcm.sample_rate > 0) {
+            seconds = static_cast<double>(pcm.total_frames) / pcm.sample_rate;
+            check_duration(*seconds, options);
+        }
+        over_limit(seconds);
     }
     if (pcm.frames == 0)
         fail(422, "audio must be non-empty");
@@ -397,7 +404,7 @@ decode_raw(
     if (size % block_align != 0)
         fail(400, "invalid audio: the byte count is not a whole number of sample frames");
     if (size > 0xFFFFFFFFull - 36)
-        over_limit();
+        over_limit(static_cast<double>(size / block_align) / sample_rate);
     std::string wav;
     wav.reserve(44 + size);
     auto u16 = [&](uint16_t v) {
@@ -448,7 +455,7 @@ decode_file(const std::string& path, const IngestOptions& options) {
         return decode_any(bytes.data(), bytes.size(), path, options);
     }
     catch (const AudioLimitError& e) {
-        throw AudioLimitError(path + ": " + e.what());
+        throw AudioLimitError(path + ": " + e.what(), e.audio_seconds());
     }
     catch (const AudioError& e) {
         throw AudioError(e.http_status(), path + ": " + e.what());

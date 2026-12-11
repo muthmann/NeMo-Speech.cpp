@@ -23,6 +23,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -43,9 +44,16 @@ class AudioError : public std::invalid_argument {
 };
 
 // Audio longer than the IngestOptions limits (400). Decoders stop reading at the limit.
+// audio_seconds() is the upload's own length when the decoder could tell it (from the WAV, FLAC or
+// MP3 headers or a frame scan), so a transport can report both durations.
 class AudioLimitError : public AudioError {
    public:
-    explicit AudioLimitError(const std::string& message) : AudioError(400, message) {}
+    explicit AudioLimitError(const std::string& message, std::optional<double> audio_seconds = {})
+        : AudioError(400, message), audio_seconds_(audio_seconds) {}
+    std::optional<double> audio_seconds() const { return audio_seconds_; }
+
+   private:
+    std::optional<double> audio_seconds_;
 };
 
 // Longest upload the servers accept.

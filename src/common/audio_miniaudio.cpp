@@ -121,6 +121,9 @@ decode_mp3(const uint8_t* data, size_t size, const IngestOptions& options, PcmFl
         if (append_block(block.data(), static_cast<size_t>(got), cap, out))
             break;
     }
+    // Over the cap: the stream's length from a scan of its frame headers (nothing is decoded).
+    if (out.over_limit)
+        out.total_frames = ma_dr_mp3_get_pcm_frame_count(mp3.get());
     return true;
 }
 

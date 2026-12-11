@@ -150,7 +150,7 @@ load_wav_memory(
         return output;
     }
     catch (const AudioLimitError& e) {
-        throw AudioLimitError(source_name + ": " + e.what());
+        throw AudioLimitError(source_name + ": " + e.what(), e.audio_seconds());
     }
     catch (const AudioError& e) {
         throw AudioError(e.http_status(), source_name + ": " + e.what());

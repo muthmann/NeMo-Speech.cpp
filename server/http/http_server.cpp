@@ -476,6 +476,14 @@ struct Server::Impl {
     std::atomic<uint64_t> request_id{1};
     TtsPreemptionCoordinator tts_preemption;
 
+    // The upload limits of the audio routes, as GET /health and GET /v1/models advertise them.
+    Value upload_limits_json() const {
+        Value limits(Value::Object{});
+        limits["max_audio_seconds"] = config.max_audio_seconds;
+        limits["max_request_bytes"] = static_cast<double>(config.max_upload_bytes);
+        return limits;
+    }
+
     Impl(EngineRegistry& engines, ServerConfig config)
         : models(engines), config(std::move(config)) {
         if (this->config.preempt_tts && this->config.threads < 2) {
@@ -564,16 +572,43 @@ struct Server::Impl {
             response.status = 204;
             response.set_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
         });
-        server->set_error_handler([](const httplib::Request& request, httplib::Response& response) {
-            if (request.path.rfind("/v1", 0) != 0 || !response.body.empty())
-                return;
-            const int status = response.status > 0 ? response.status : 500;
-            fail(
-                response, status, status == 404 ? "API route not found" : "HTTP request failed",
-                status >= 500 ? "server_error" : "invalid_request_error");
-        });
+        server->set_error_handler(
+            [this](const httplib::Request& request, httplib::Response& response) {
+                if (request.path.rfind("/v1", 0) != 0 || !response.body.empty())
+                    return;
+                const int status = response.status > 0 ? response.status : 500;
+                if (status == 413) {  // httplib: the body is over set_payload_max_length
+                    Value root(Value::Object{});
+                    Value error(Value::Object{});
+                    error["message"] = request_too_large_message(this->config.max_upload_bytes);
+                    error["type"] = "request_too_large";
+                    error["param"] = Value();
+                    error["code"] = Value();
+                    error["max_request_bytes"] = static_cast<double>(this->config.max_upload_bytes);
+                    root["error"] = std::move(error);
+                    response.set_content(root.dump(), "application/json");
+                    return;
+                }
+                fail(
+                    response, status, status == 404 ? "API route not found" : "HTTP request failed",
+                    status >= 500 ? "server_error" : "invalid_request_error");
+            });
         server->set_exception_handler(
-            [](const httplib::Request&, httplib::Response& response, std::exception_ptr error) {
+            [this](const httplib::Request&, httplib::Response& response, std::exception_ptr error) {
+                if (const auto too_long = audio_too_long(error, this->config.max_audio_seconds)) {
+                    Value root(Value::Object{});
+                    Value details(Value::Object{});
+                    details["message"] = too_long->message;
+                    details["type"] = too_long->type;
+                    details["param"] = "file";
+                    details["code"] = Value();
+                    details["max_audio_seconds"] = too_long->max_audio_seconds;
+                    details["audio_seconds"] = too_long->audio_seconds;
+                    root["error"] = std::move(details);
+                    response.status = too_long->status;
+                    response.set_content(root.dump(), "application/json");
+                    return;
+                }
                 const auto mapped = request_error(error);
                 fail(response, mapped.status, mapped.message, mapped.type);
             });
@@ -591,6 +626,7 @@ struct Server::Impl {
             Value body(Value::Object{});
             body["status"] = this->models.ready() ? "ok" : "not_ready";
             body["version"] = NEMO_SPEECH_VERSION_STR;
+            body["limits"] = upload_limits_json();
             response.status = this->models.ready() ? 200 : 503;
             response.set_content(body.dump(), "application/json");
         });
@@ -736,6 +772,7 @@ struct Server::Impl {
             add_composition("speech-translation", "speech-translation");
             add_composition("speech-to-speech", "speech-to-speech");
             root["data"] = std::move(data);
+            root["limits"] = upload_limits_json();
             response.set_content(root.dump(), "application/json");
         });
 

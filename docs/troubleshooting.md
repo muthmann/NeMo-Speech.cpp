@@ -35,7 +35,7 @@ runtime version, compiled capabilities, backend devices, and driver status.
 | GPU requested but unavailable | `doctor --json` devices | Install the matching backend build/driver or use `--device cpu`. |
 | Server exits before listening | server stderr | Correct the reported model/component path or compatibility error. |
 | HTTP 401 | request `Authorization` header | Send `Authorization: Bearer $NEMO_SPEECH_HTTP_API_KEY`. |
-| HTTP 413 | upload size | Raise `--max-upload-mb` intentionally or split the input. |
+| HTTP 413 | `error.type`: `request_too_large` (body size) or `audio_too_long` (duration) | Raise `--max-upload-mb` / `--max-audio-seconds` intentionally or split the input; `GET /health` reports the active `limits`. |
 | gRPC UNAVAILABLE | `riva_server` listener and port | Start `riva_server --bind 0.0.0.0:50051`, verify binding/firewall, and use plaintext unless TLS is terminated externally. |
 | Unsupported audio (HTTP 422, gRPC INVALID_ARGUMENT) | file format | WAV (PCM 8/16/24/32-bit, IEEE float, A-law, mu-law), FLAC and MP3 are decoded, with any channel count at 8-96 kHz (converted to 16 kHz mono). Convert other formats first, e.g. `ffmpeg -i INPUT -ac 1 -ar 16000 -c:a pcm_s16le output.wav`. |
 | Out of memory | device inventory and composition | Use a smaller quantization, reduce concurrency/context, or load fewer capabilities. |

@@ -24,7 +24,8 @@ struct PcmFloat {
     // FLAC and MP3: `interleaved` holds the channel mean (mix_down) of each frame.
     bool mixed = false;
     // Decoding stopped at frame_cap (FLAC, MP3) or did not start (WAV); total_frames is the
-    // stream's length when its header gives one (0 otherwise).
+    // stream's length from its header (WAV, FLAC) or a scan of its frame headers (MP3), 0 when
+    // unknown (a FLAC stream without a declared length).
     bool over_limit = false;
     uint64_t total_frames = 0;
     std::string decoder;

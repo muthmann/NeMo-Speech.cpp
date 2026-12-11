@@ -99,8 +99,8 @@ HTTP listener settings use the same precedence:
 | `--cors-origin` / `http.cors-origin` | none | allowed browser origin |
 | `--no-ui` / `http.playground` | playground on | disable the embedded playground |
 | `--threads` / `http.threads` | `4` | bounded worker pool; with a SALM model, `asr.salm.max_sequences + 8` and at least 256 |
-| `--max-upload-mb` / `http.max-upload-mb` | `512` | request-body limit |
-| `--max-audio-seconds` / `http.max-audio-seconds` | `3600` | longest audio upload (the chat API uses `http.chat.max-audio-seconds`) |
+| `--max-upload-mb` / `http.max-upload-mb` | `512` | request-body limit (over it: 413 `request_too_large`) |
+| `--max-audio-seconds` / `http.max-audio-seconds` | `3600` | longest audio upload (over it: 413 `audio_too_long`; the chat API uses `http.chat.max-audio-seconds`) |
 | `--read-timeout` / `http.read-timeout` | `30` | socket read timeout in seconds |
 | `--write-timeout` / `http.write-timeout` | `30` | socket write timeout in seconds |
 | `--access-log` / `http.access-log` | false | log completed requests |
@@ -215,7 +215,12 @@ is not accepted on non-realtime routes.
 ## Limits and lifecycle
 
 Uploads are capped at 512 MiB by default (`--max-upload-mb`); the same limit
-applies to cumulative audio on a realtime WebSocket stream. Socket reads and
+applies to cumulative audio on a realtime WebSocket stream. Uploaded audio may
+run up to 3600 seconds (`--max-audio-seconds`). `GET /health` and
+`GET /v1/models` advertise both as `"limits": {"max_audio_seconds",
+"max_request_bytes"}`; an upload over either gets 413 with `error.type`
+`audio_too_long` (with `max_audio_seconds` and `audio_seconds`) or
+`request_too_large` (with `max_request_bytes`), see [api.md](api.md). Socket reads and
 writes time out after 30 seconds by default (`--read-timeout` and
 `--write-timeout`); inference work runs on a bounded worker pool (`--threads`).
 VoiceChat sessions accept 300 seconds of input audio by default; configure the
