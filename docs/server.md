@@ -32,6 +32,10 @@ nemo-speech serve --asr-model models/asr.q8_0.gguf --open
 # Serve standalone speaker diarization (downloads the indexed model if needed).
 nemo-speech serve --diar-model sortformer
 
+# Transcription with speaker labels and TitaNet speaker embeddings, all indexed models.
+nemo-speech serve --asr-model nemotron-3.5 --diar-model nemotron-3-diarization \
+  --spk-model titanet-large
+
 # Start the separate Riva-compatible gRPC server.
 riva_server --asr.model.path models/asr.q8_0.gguf --bind 0.0.0.0:50051
 ```

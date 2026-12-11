@@ -7,6 +7,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +17,8 @@
 #include <functional>
 #include <iomanip>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -66,6 +69,7 @@ struct Artifact {
     std::string revision;
     std::string directory;
     std::string sha256;
+    std::string url;
     uint64_t size = 0;
     uint64_t range_end = 0;
     std::string stop_before;
@@ -79,6 +83,8 @@ struct Model {
     std::string revision;
     std::string license;
     std::string license_url;
+    std::string description;
+    std::string notice;
     std::vector<std::string> companions;
     std::vector<Artifact> artifacts;
 };
@@ -320,6 +326,8 @@ load_index() {
         model.revision = model_value.at("revision").string();
         model.license = model_value.at("license").string();
         model.license_url = model_value.at("license_url").string();
+        model.description = model_value.string_or("description");
+        model.notice = model_value.string_or("notice");
         validate_repo(model.repo);
         if (model.license.empty() || model.license_url.rfind("https://", 0) != 0)
             throw std::runtime_error("invalid license metadata in model index: " + model.repo);
@@ -349,8 +357,9 @@ load_index() {
             artifact.range_end =
                 artifact_value.find("range_end") ? integer(artifact_value, "range_end") : 0;
             artifact.stop_before = artifact_value.string_or("stop_before");
+            artifact.url = artifact_value.string_or("url");
             static const std::set<std::string> allowed_roles = {
-                "asr", "diarization", "tts", "codec", "tokenizer"};
+                "asr", "diarization", "speaker", "tts", "codec", "tokenizer"};
             if (allowed_roles.find(artifact.role) == allowed_roles.end())
                 throw std::runtime_error("unsupported artifact role in model index");
             if (!artifact.revision.empty())
@@ -393,6 +402,18 @@ load_index() {
                 throw std::runtime_error("unsupported artifact type in model index");
             if (artifact.size == 0)
                 throw std::runtime_error("model index artifact size must be positive");
+            // A direct URL replaces the Hugging Face resolve URL for files that are not on the
+            // Hub. Its last path segment must be the filename so a test prefix can replace the
+            // rest (NEMO_SPEECH_MODEL_URL_PREFIX).
+            if (!artifact.url.empty()) {
+                const size_t slash = artifact.url.rfind('/');
+                if (artifact.type != "file" || artifact.url.rfind("https://", 0) != 0 ||
+                    artifact.url.find_first_of("?# \t\r\n") != std::string::npos ||
+                    slash == std::string::npos ||
+                    artifact.url.compare(slash + 1, std::string::npos, artifact.filename) != 0)
+                    throw std::runtime_error(
+                        "invalid direct URL in model index: " + model.repo + "/" + artifact.role);
+            }
             if (artifact.type == "file" &&
                 (!artifact.directory.empty() || !artifact.stop_before.empty() ||
                  !artifact.members.empty() || !artifact.ranges.empty()))
@@ -502,6 +523,8 @@ commands_for(const Model& model) {
             add("diarize");
             add("transcribe --diarize");
             add("serve");
+        } else if (artifact.role == "speaker") {
+            add("serve");
         } else if (
             artifact.role == "tts" || artifact.role == "tokenizer" || artifact.role == "codec") {
             add("synthesize");
@@ -556,6 +579,57 @@ model_directory(const Model& model) {
            model.revision;
 }
 
+std::string
+model_name(const Model& model) {
+    return model.aliases.empty() ? model.repo : model.aliases.front();
+}
+
+bool
+names_model(const Model& model, const std::string& reference) {
+    return model.repo == reference ||
+           std::find(model.aliases.begin(), model.aliases.end(), reference) != model.aliases.end();
+}
+
+// Every artifact that pulling model fetches: its own, then those of its companions.
+std::vector<std::pair<const Model*, const Artifact*>>
+pull_set(const Index& index, const Model& model) {
+    std::vector<std::pair<const Model*, const Artifact*>> result;
+    std::set<std::string> visited;
+    std::function<void(const Model&)> add = [&](const Model& current) {
+        if (!visited.insert(current.repo).second)
+            return;
+        for (const auto& artifact : current.artifacts) result.emplace_back(&current, &artifact);
+        for (const auto& companion : current.companions) add(find_model(index, companion));
+    };
+    add(model);
+    return result;
+}
+
+fs::path
+artifact_destination(const Model& model, const Artifact& artifact) {
+    const fs::path directory = model_directory(model);
+    return artifact.type == "file" ? directory / artifact.filename : directory / artifact.directory;
+}
+
+// Cheap presence check for listings: sizes only. Loading still verifies SHA-256.
+bool
+artifact_present(const Model& model, const Artifact& artifact) {
+    const fs::path destination = artifact_destination(model, artifact);
+    std::error_code error;
+    if (artifact.type == "file")
+        return fs::is_regular_file(destination, error) && !error &&
+               fs::file_size(destination, error) == artifact.size && !error;
+    if (!fs::is_directory(destination, error) || error)
+        return false;
+    for (const auto& member : artifact.members) {
+        const fs::path path = destination / member.name;
+        if (!fs::is_regular_file(path, error) || error ||
+            fs::file_size(path, error) != member.size || error)
+            return false;
+    }
+    return true;
+}
+
 class ArtifactLock {
    public:
     explicit ArtifactLock(const fs::path& path) {
@@ -604,6 +678,31 @@ class ArtifactLock {
 #endif
 };
 
+bool
+loopback_http_url(const std::string& url) {
+    if (url.rfind("http://", 0) != 0)
+        return false;
+    const size_t end = url.find_first_of("/?#", 7);
+    const std::string authority = url.substr(7, end == std::string::npos ? end : end - 7);
+    auto matches = [&](const std::string& host) {
+        if (authority == host)
+            return true;
+        if (authority.rfind(host + ":", 0) != 0)
+            return false;
+        const std::string port = authority.substr(host.size() + 1);
+        if (port.empty() || port.find_first_not_of("0123456789") != std::string::npos)
+            return false;
+        try {
+            const unsigned long value = std::stoul(port);
+            return value > 0 && value <= 65535;
+        }
+        catch (const std::exception&) {
+            return false;
+        }
+    };
+    return matches("127.0.0.1") || matches("localhost") || matches("[::1]");
+}
+
 std::string
 base_url() {
     std::string result = "https://huggingface.co";
@@ -612,34 +711,27 @@ base_url() {
             result = override_url;
     while (!result.empty() && result.back() == '/') result.pop_back();
     const bool https = result.rfind("https://", 0) == 0;
-    auto loopback_authority = [](const std::string& url) {
-        if (url.rfind("http://", 0) != 0)
-            return false;
-        const size_t end = url.find_first_of("/?#", 7);
-        const std::string authority = url.substr(7, end == std::string::npos ? end : end - 7);
-        auto matches = [&](const std::string& host) {
-            if (authority == host)
-                return true;
-            if (authority.rfind(host + ":", 0) != 0)
-                return false;
-            const std::string port = authority.substr(host.size() + 1);
-            if (port.empty() || port.find_first_not_of("0123456789") != std::string::npos)
-                return false;
-            try {
-                const unsigned long value = std::stoul(port);
-                return value > 0 && value <= 65535;
-            }
-            catch (const std::exception&) {
-                return false;
-            }
-        };
-        return matches("127.0.0.1") || matches("localhost") || matches("[::1]");
-    };
-    const bool loopback = loopback_authority(result);
-    if (!https && !loopback)
+    if (!https && !loopback_http_url(result))
         throw std::runtime_error(
             "NEMO_SPEECH_HF_BASE_URL must use HTTPS (HTTP is allowed only for loopback tests)");
     return result;
+}
+
+// Direct-URL artifacts download from their pinned URL. NEMO_SPEECH_MODEL_URL_PREFIX replaces
+// everything before the filename, for tests and mirrors: an HTTPS URL, a loopback HTTP URL,
+// or a file:// directory URL.
+std::string
+direct_url(const Artifact& artifact) {
+    const char* prefix = std::getenv("NEMO_SPEECH_MODEL_URL_PREFIX");
+    if (!prefix || !*prefix)
+        return artifact.url;
+    std::string result = prefix;
+    while (!result.empty() && result.back() == '/') result.pop_back();
+    if (result.rfind("https://", 0) != 0 && result.rfind("file://", 0) != 0 &&
+        !loopback_http_url(result))
+        throw std::runtime_error(
+            "NEMO_SPEECH_MODEL_URL_PREFIX must use HTTPS, file://, or loopback HTTP");
+    return result + "/" + artifact.filename;
 }
 
 std::string
@@ -649,6 +741,8 @@ artifact_revision(const Model& model, const Artifact& artifact) {
 
 std::string
 download_url(const Model& model, const Artifact& artifact) {
+    if (!artifact.url.empty())
+        return direct_url(artifact);
     return base_url() + "/" + model.repo + "/resolve/" + artifact_revision(model, artifact) + "/" +
            artifact.filename + "?download=true";
 }
@@ -733,10 +827,104 @@ stderr_is_terminal() {
 #endif
 }
 
+// Reports pull progress from a polling thread: curl writes the partial file in a child
+// process, so its size on disk is the downloaded byte count.
+class ProgressReporter {
+   public:
+    ProgressReporter(PullProgressCallback callback, uint64_t total)
+        : callback_(std::move(callback)), total_(total) {
+        report(0, true);
+        poller_ = std::thread([this] { poll(); });
+    }
+
+    ~ProgressReporter() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping_ = true;
+        }
+        wake_.notify_all();
+        poller_.join();
+    }
+
+    ProgressReporter(const ProgressReporter&) = delete;
+    ProgressReporter& operator=(const ProgressReporter&) = delete;
+
+    // Count the size of a file that is being written, starting at offset within the current
+    // artifact and capped at limit bytes.
+    void watch(const fs::path& path, uint64_t offset, uint64_t limit) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        watched_ = path;
+        watched_offset_ = offset;
+        watched_limit_ = limit;
+    }
+
+    void complete_artifact(uint64_t size) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        watched_.clear();
+        completed_ += size;
+        emit_locked(completed_, false);
+    }
+
+    void finish() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        watched_.clear();
+        emit_locked(total_, last_value_ != total_);
+    }
+
+   private:
+    void report(uint64_t value, bool force) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        emit_locked(value, force);
+    }
+
+    void emit_locked(uint64_t value, bool force) {
+        value = std::min(std::max(value, last_value_), total_);
+        const auto now = std::chrono::steady_clock::now();
+        if (!force && (value == last_value_ || now - last_emit_ < std::chrono::milliseconds(250)))
+            return;
+        last_value_ = value;
+        last_emit_ = now;
+        callback_(value, total_);
+    }
+
+    void poll() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        while (!stopping_) {
+            wake_.wait_for(lock, std::chrono::milliseconds(250));
+            if (stopping_ || watched_.empty())
+                continue;
+            std::error_code error;
+            const uintmax_t size = fs::file_size(watched_, error);
+            if (!error)
+                emit_locked(
+                    completed_ + watched_offset_ +
+                        std::min<uint64_t>(static_cast<uint64_t>(size), watched_limit_),
+                    false);
+        }
+    }
+
+    PullProgressCallback callback_;
+    const uint64_t total_;
+    uint64_t completed_ = 0;
+    uint64_t last_value_ = 0;
+    std::chrono::steady_clock::time_point last_emit_{};
+    fs::path watched_;
+    uint64_t watched_offset_ = 0;
+    uint64_t watched_limit_ = 0;
+    bool stopping_ = false;
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::thread poller_;
+};
+
 void
-download(const Model& model, const Artifact& artifact, const fs::path& output) {
-    const bool loopback = base_url().rfind("http://", 0) == 0;
-    const std::string protocols = loopback ? "=http,https" : "=https";
+download(
+    const Model& model, const Artifact& artifact, const fs::path& output,
+    ProgressReporter* progress) {
+    const std::string url = download_url(model, artifact);
+    const std::string protocols = url.rfind("file://", 0) == 0   ? "=file"
+                                  : url.rfind("http://", 0) == 0 ? "=http,https"
+                                                                 : "=https";
     fs::path curl_errors = output;
     curl_errors += ".curl-errors";
     auto invoke = [&](bool resume, const fs::path& destination, const std::string& range) {
@@ -770,7 +958,7 @@ download(const Model& model, const Artifact& artifact, const fs::path& output) {
             arguments.push_back("--continue-at");
             arguments.push_back("-");
         }
-        if (cli_quiet() || cli_json() || !stderr_is_terminal()) {
+        if (cli_quiet() || cli_json() || progress || !stderr_is_terminal()) {
             arguments.push_back("--silent");
             arguments.push_back("--show-error");
             arguments.push_back("--stderr");
@@ -778,10 +966,11 @@ download(const Model& model, const Artifact& artifact, const fs::path& output) {
         } else {
             arguments.push_back("--progress-bar");
         }
-        arguments.push_back(download_url(model, artifact));
+        arguments.push_back(url);
         return run_curl(arguments);
     };
     int status = 0;
+    uint64_t range_offset = 0;
     if (artifact.type == "tar-ranges") {
         std::ofstream combined(output, std::ios::binary | std::ios::trunc);
         if (!combined)
@@ -792,13 +981,15 @@ download(const Model& model, const Artifact& artifact, const fs::path& output) {
             segment += ".range-" + std::to_string(i);
             std::error_code error;
             fs::remove(segment, error);
+            const uint64_t expected_size = range.end - range.start + 1;
+            if (progress)
+                progress->watch(segment, range_offset, expected_size);
             status = invoke(
                 false, segment, std::to_string(range.start) + "-" + std::to_string(range.end));
             if (status != 0) {
                 fs::remove(segment, error);
                 break;
             }
-            const uint64_t expected_size = range.end - range.start + 1;
             const uintmax_t actual_size = fs::file_size(segment, error);
             if (error || actual_size != expected_size) {
                 fs::remove(segment, error);
@@ -813,6 +1004,7 @@ download(const Model& model, const Artifact& artifact, const fs::path& output) {
             fs::remove(segment, error);
             if (!assembled)
                 throw std::runtime_error("cannot assemble ranged tokenizer artifact");
+            range_offset += expected_size;
         }
         combined.close();
         if (!combined)
@@ -821,6 +1013,8 @@ download(const Model& model, const Artifact& artifact, const fs::path& output) {
         const std::string range = artifact.type == "tar-prefix"
                                       ? "0-" + std::to_string(artifact.range_end)
                                       : std::string{};
+        if (progress)
+            progress->watch(output, 0, artifact.size);
         status = invoke(true, output, range);
     }
     if (status == 33 && artifact.type == "file") {
@@ -840,7 +1034,7 @@ download(const Model& model, const Artifact& artifact, const fs::path& output) {
         std::error_code error;
         fs::remove(curl_errors, error);
         throw std::runtime_error(
-            "curl failed while downloading " + model.repo + " (exit code " +
+            "curl failed while downloading " + model.repo + " from " + url + " (exit code " +
             std::to_string(status) + ")" + (detail.empty() ? "" : ": " + detail));
     }
     std::error_code error;
@@ -1175,7 +1369,7 @@ extract_tar_artifact(
 }
 
 PulledModelArtifact
-materialize(const Model& model, const Artifact& artifact) {
+materialize(const Model& model, const Artifact& artifact, ProgressReporter* progress = nullptr) {
     const fs::path directory = model_directory(model);
     const std::string revision = artifact_revision(model, artifact);
     fs::create_directories(directory);
@@ -1200,7 +1394,8 @@ materialize(const Model& model, const Artifact& artifact) {
         }
     }
 
-    if (!cli_quiet() && !cli_json()) {
+    const bool log_status = !cli_quiet() && !cli_json() && !progress;
+    if (log_status) {
         std::fprintf(
             stderr,
             "[model] downloading %s@%.12s (%s, %.1f MiB)\n"
@@ -1226,9 +1421,9 @@ materialize(const Model& model, const Artifact& artifact) {
                 discard_partial_download(partial);
         }
         write_partial_revision(partial, revision);
-        download(model, artifact, partial);
+        download(model, artifact, partial, progress);
     }
-    if (!cli_quiet() && !cli_json())
+    if (log_status)
         std::fprintf(stderr, "[model] verifying size and SHA-256...\n");
     if (!valid_file(partial, artifact)) {
         std::string actual_size = "unavailable";
@@ -1279,7 +1474,7 @@ materialize(const Model& model, const Artifact& artifact) {
         fs::remove(partial, error);
         fs::remove(partial_revision_path(partial), error);
     }
-    if (!cli_quiet() && !cli_json())
+    if (log_status)
         std::fprintf(stderr, "[model] ready: %s\n", path_utf8(destination).c_str());
     return {model.repo, artifact.role, destination, false};
 }
@@ -1337,37 +1532,125 @@ resolve_indexed_model_directory(
 }
 
 std::vector<PulledModelArtifact>
-pull_indexed_model(const std::string& repo) {
+pull_indexed_model(const std::string& repo, const PullProgressCallback& progress) {
     const Index index = load_index();
+    const auto artifacts = pull_set(index, find_model(index, repo));
+    std::unique_ptr<ProgressReporter> reporter;
+    if (progress) {
+        uint64_t total = 0;
+        for (const auto& item : artifacts) total += item.second->size;
+        reporter = std::make_unique<ProgressReporter>(progress, total);
+    }
     std::vector<PulledModelArtifact> result;
-    std::set<std::string> visited;
-    std::function<void(const std::string&)> pull = [&](const std::string& current_repo) {
-        const Model& model = find_model(index, current_repo);
-        if (!visited.insert(model.repo).second)
-            return;
-        for (const auto& artifact : model.artifacts) result.push_back(materialize(model, artifact));
-        for (const auto& companion : model.companions) pull(companion);
-    };
-    pull(repo);
+    for (const auto& item : artifacts) {
+        result.push_back(materialize(*item.first, *item.second, reporter.get()));
+        if (reporter)
+            reporter->complete_artifact(item.second->size);
+    }
+    if (reporter)
+        reporter->finish();
     return result;
+}
+
+RemovedModelFiles
+remove_indexed_model(const std::string& repo) {
+    const Index index = load_index();
+    const Model& model = find_model(index, repo);
+    const fs::path root = cache_root();
+    const fs::path directory = model_directory(model);
+    RemovedModelFiles removed;
+    std::error_code error;
+    if (!fs::is_directory(directory, error) || error)
+        return removed;
+    auto remove_path = [&](const fs::path& path) {
+        std::error_code status_error;
+        const fs::file_status status = fs::symlink_status(path, status_error);
+        if (status_error || !fs::exists(status))
+            return;
+        uint64_t bytes = 0;
+        if (fs::is_regular_file(status)) {
+            bytes = fs::file_size(path, status_error);
+        } else if (fs::is_directory(status)) {
+            for (const auto& entry : fs::recursive_directory_iterator(path, status_error))
+                if (entry.is_regular_file(status_error))
+                    bytes += entry.file_size(status_error);
+        }
+        std::error_code remove_error;
+        fs::remove_all(path, remove_error);
+        if (remove_error)
+            throw std::runtime_error(
+                "cannot remove " + path_utf8(path) + ": " + remove_error.message());
+        removed.paths.push_back(path);
+        removed.bytes += bytes;
+    };
+    auto with_suffix = [](fs::path path, const std::string& suffix) {
+        path += suffix;
+        return path;
+    };
+    for (const auto& artifact : model.artifacts) {
+        const fs::path destination = artifact.type == "file" ? directory / artifact.filename
+                                                             : directory / artifact.directory;
+        const fs::path partial = directory / (artifact.filename + ".partial");
+        const fs::path lock_path = with_suffix(destination, ".lock");
+        {
+            // Wait for a download of the same artifact in another process to finish.
+            ArtifactLock lock(lock_path);
+            remove_path(destination);
+            remove_path(verification_marker_path(destination));
+            remove_path(partial);
+            remove_path(partial_revision_path(partial));
+            remove_path(with_suffix(partial, ".curl-errors"));
+            for (size_t i = 0; i < artifact.ranges.size(); ++i)
+                remove_path(with_suffix(partial, ".range-" + std::to_string(i)));
+            if (artifact.type != "file")
+                remove_path(directory / (artifact.directory + ".extracting"));
+        }
+        fs::remove(lock_path, error);
+    }
+    // Drop the now-empty revision, repository and owner directories, never the cache root.
+    fs::path current = directory;
+    for (int level = 0; level < 3 && current != root; ++level) {
+        if (!fs::is_empty(current, error) || error || !fs::remove(current, error) || error)
+            break;
+        current = current.parent_path();
+    }
+    return removed;
 }
 
 std::string
 indexed_models_json() {
     const Index index = load_index();
     Value output(Value::Object{});
+    output["model_dir"] = path_utf8(fs::absolute(cache_root()));
     Value::Object defaults;
     for (const auto& item : index.defaults) defaults.emplace(item.first, item.second);
     output["defaults"] = std::move(defaults);
     Value::Array models;
     for (const auto& model : index.models) {
+        const Artifact& main = model.artifacts.front();
         Value item(Value::Object{});
+        item["name"] = model_name(model);
+        item["role"] = main.role;
+        item["description"] = model.description;
+        uint64_t size = 0;
+        bool downloaded = true;
+        for (const auto& entry : pull_set(index, model)) {
+            size += entry.second->size;
+            downloaded = downloaded && artifact_present(*entry.first, *entry.second);
+        }
+        item["size_bytes"] = static_cast<double>(size);
+        item["downloaded"] = downloaded;
+        item["path"] = downloaded ? Value(path_utf8(artifact_destination(model, main))) : Value();
+        const auto found = index.defaults.find(main.role);
+        item["default"] = found != index.defaults.end() && names_model(model, found->second);
+        item["license"] = model.license;
+        item["source"] = main.url.empty() ? "https://huggingface.co/" + model.repo : main.url;
+        item["notice"] = model.notice.empty() ? Value() : Value(model.notice);
         item["repo"] = model.repo;
         Value::Array aliases;
         for (const auto& alias : model.aliases) aliases.emplace_back(alias);
         item["aliases"] = std::move(aliases);
         item["revision"] = model.revision;
-        item["license"] = model.license;
         item["license_url"] = model.license_url;
         Value::Array companions;
         for (const auto& companion : model.companions) companions.emplace_back(companion);
@@ -1437,6 +1720,11 @@ indexed_models_text() {
     output << "\nDiarization — diarize, transcribe --diarize, serve\n";
     for (const auto& model : index.models)
         if (has_role(model, "diarization"))
+            print_model(model, "");
+
+    output << "\nSpeaker embeddings — serve --spk-model\n";
+    for (const auto& model : index.models)
+        if (has_role(model, "speaker"))
             print_model(model, "");
 
     output << "\nTTS — synthesize, serve\n";

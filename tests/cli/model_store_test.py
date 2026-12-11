@@ -19,6 +19,8 @@ import urllib.parse
 PAYLOAD = b"NeMo-Speech.cpp model-store fixture\n"
 CODEC_PAYLOAD = b"NeMo-Speech.cpp codec fixture\n"
 TTS_PAYLOAD = b"NeMo-Speech.cpp TTS fixture\n"
+SPEAKER_PAYLOAD = b"NeMo-Speech.cpp speaker fixture\n"
+SPEAKER_URL = "https://example.invalid/releases/download/models-1/tiny-speaker.gguf"
 TOKENIZER_PAYLOAD = b"tokenizer configuration\n"
 UPDATED_TOKENIZER_PAYLOAD = b"updated tokenizer configuration\n"
 TTS_REVISION = "1" * 40
@@ -149,6 +151,7 @@ def write_index(
                     "tts": "acme/tiny-tts",
                     "tokenizer": "acme/tiny-tts",
                     "codec": "acme/tiny-codec",
+                    "speaker": "acme/tiny-speaker",
                 },
                 "models": [
                     {
@@ -196,6 +199,21 @@ def write_index(
                         "license_url": "https://example.invalid/license",
                         "artifacts": [file_artifact("codec", "tiny-codec.gguf", CODEC_PAYLOAD)],
                     },
+                    {
+                        "repo": "acme/tiny-speaker",
+                        "aliases": ["tiny-speaker"],
+                        "description": "Speaker fixture",
+                        "revision": "6" * 40,
+                        "license": "CC-BY-4.0",
+                        "license_url": "https://example.invalid/license",
+                        "notice": "Converted fixture",
+                        "artifacts": [
+                            {
+                                **file_artifact("speaker", "tiny-speaker.gguf", SPEAKER_PAYLOAD),
+                                "url": SPEAKER_URL,
+                            }
+                        ],
+                    },
                 ],
             }
         ),
@@ -209,6 +227,169 @@ def expect_json_error(result: subprocess.CompletedProcess, code: int) -> dict:
     value = json.loads(result.stderr)
     assert value["error"]["exit_code"] == code
     return value["error"]
+
+
+def json_lines(text: str) -> list[dict]:
+    return [json.loads(line) for line in text.splitlines()]
+
+
+def check_direct_url_entries(binary: str, environment: dict[str, str], root: pathlib.Path) -> None:
+    """Direct-URL artifacts, the listing contract, --progress-json, and model rm."""
+    cache = root / "direct-cache"
+    port = urllib.parse.urlsplit(environment["NEMO_SPEECH_HF_BASE_URL"]).port
+    direct = {
+        **environment,
+        "NEMO_SPEECH_MODEL_DIR": str(cache),
+        "NEMO_SPEECH_MODEL_URL_PREFIX": f"http://127.0.0.1:{port}/mirror/",
+    }
+
+    plain = run(binary, direct, "model", "list")
+    assert plain.returncode == 0, plain.stderr
+    assert "Speaker embeddings — serve --spk-model" in plain.stdout
+    assert "* tiny-speaker" in plain.stdout
+
+    listed = run(binary, direct, "model", "list", "--json")
+    assert listed.returncode == 0, listed.stderr
+    listing = json.loads(listed.stdout)
+    assert listing["model_dir"] == str(cache.absolute())
+    speaker = next(item for item in listing["models"] if item["repo"] == "acme/tiny-speaker")
+    assert speaker["name"] == "tiny-speaker"
+    assert speaker["role"] == "speaker"
+    assert speaker["description"] == "Speaker fixture"
+    assert speaker["size_bytes"] == len(SPEAKER_PAYLOAD)
+    assert speaker["downloaded"] is False
+    assert speaker["path"] is None
+    assert speaker["default"] is True
+    assert speaker["license"] == "CC-BY-4.0"
+    assert speaker["source"] == SPEAKER_URL
+    assert speaker["notice"] == "Converted fixture"
+    assert speaker["commands"] == ["serve"]
+    tts = next(item for item in listing["models"] if item["name"] == "tiny-tts")
+    assert tts["role"] == "tts"
+    assert tts["default"] is True
+    assert tts["source"] == "https://huggingface.co/acme/tiny-tts"
+    assert tts["notice"] is None
+    assert tts["size_bytes"] == sum(
+        artifact["size"]
+        for model in json.loads(pathlib.Path(environment["NEMO_SPEECH_MODEL_INDEX"]).read_text())[
+            "models"
+        ]
+        if model["repo"] in ("acme/tiny-tts", "acme/tiny-codec")
+        for artifact in model["artifacts"]
+    )
+    asr = next(item for item in listing["models"] if item["name"] == "tiny-asr")
+    assert asr["role"] == "asr" and asr["default"] is True and asr["downloaded"] is False
+
+    requests_before = len(ArtifactHandler.request_paths)
+    pulled = run(binary, direct, "model", "pull", "tiny-speaker", "--progress-json")
+    assert pulled.returncode == 0, pulled.stderr
+    events = json_lines(pulled.stdout)
+    assert ArtifactHandler.request_paths[requests_before:] == ["/mirror/tiny-speaker.gguf"]
+    progress = [event for event in events[:-1]]
+    assert progress and all(event["event"] == "progress" for event in progress)
+    assert all(event["name"] == "tiny-speaker" for event in events)
+    assert all(event["total_bytes"] == len(SPEAKER_PAYLOAD) for event in progress)
+    downloaded = [event["downloaded_bytes"] for event in progress]
+    assert downloaded == sorted(downloaded) and downloaded[-1] == len(SPEAKER_PAYLOAD)
+    done = events[-1]
+    assert done["event"] == "done" and done["cached"] is False
+    destination = pathlib.Path(done["path"])
+    assert destination.read_bytes() == SPEAKER_PAYLOAD
+    assert destination.parent == cache / "acme" / "tiny-speaker" / ("6" * 40)
+
+    listing = json.loads(run(binary, direct, "--json", "model", "list").stdout)
+    speaker = next(item for item in listing["models"] if item["name"] == "tiny-speaker")
+    assert speaker["downloaded"] is True
+    assert speaker["path"] == str(destination)
+
+    cached = run(binary, direct, "pull", "--progress-json", "acme/tiny-speaker")
+    assert cached.returncode == 0, cached.stderr
+    assert json_lines(cached.stdout)[-1]["cached"] is True
+    assert len(ArtifactHandler.request_paths) == requests_before + 1
+
+    file_mirror = root / "file-mirror"
+    file_mirror.mkdir()
+    (file_mirror / "tiny-speaker.gguf").write_bytes(SPEAKER_PAYLOAD)
+    file_cache = root / "file-cache"
+    from_file = run(
+        binary,
+        {
+            **direct,
+            "NEMO_SPEECH_MODEL_DIR": str(file_cache),
+            "NEMO_SPEECH_MODEL_URL_PREFIX": file_mirror.as_uri(),
+        },
+        "--json",
+        "pull",
+        "tiny-speaker",
+    )
+    assert from_file.returncode == 0, from_file.stderr
+    assert pathlib.Path(json.loads(from_file.stdout)["artifacts"][0]["path"]).is_file()
+    assert len(ArtifactHandler.request_paths) == requests_before + 1
+
+    removed = run(binary, direct, "--json", "model", "rm", "tiny-speaker")
+    assert removed.returncode == 0, removed.stderr
+    removal = json.loads(removed.stdout)
+    assert str(destination) in removal["removed"]
+    assert removal["freed_bytes"] >= len(SPEAKER_PAYLOAD)
+    assert not destination.exists()
+    assert not (cache / "acme").exists()
+    again = run(binary, direct, "model", "rm", "tiny-speaker")
+    assert again.returncode == 0, again.stderr
+    assert again.stdout == ""
+
+    bad_prefix = run(
+        binary,
+        {**direct, "NEMO_SPEECH_MODEL_URL_PREFIX": "http://mirror.example.invalid"},
+        "model",
+        "pull",
+        "tiny-speaker",
+        "--progress-json",
+    )
+    assert bad_prefix.returncode == 1
+    error = json_lines(bad_prefix.stdout)[-1]
+    assert error["event"] == "error" and error["exit_code"] == 1
+    assert "NEMO_SPEECH_MODEL_URL_PREFIX" in error["message"]
+
+    missing = run(binary, direct, "model", "pull", "unknown-model", "--progress-json")
+    assert missing.returncode == 3
+    assert json_lines(missing.stdout)[-1]["type"] == "missing_model"
+
+    index = json.loads(pathlib.Path(environment["NEMO_SPEECH_MODEL_INDEX"]).read_text())
+    for url in (
+        "http://example.invalid/tiny-speaker.gguf",
+        "https://example.invalid/other-name.gguf",
+    ):
+        index["models"][-1]["artifacts"][0]["url"] = url
+        invalid_index = root / "invalid-url-index.json"
+        invalid_index.write_text(json.dumps(index), encoding="utf-8")
+        invalid = expect_json_error(
+            run(
+                binary,
+                {**direct, "NEMO_SPEECH_MODEL_INDEX": str(invalid_index)},
+                "--json",
+                "model",
+                "list",
+            ),
+            1,
+        )
+        assert "invalid direct URL" in invalid["message"]
+
+    # The shipped index: every entry carries the listing contract, and TitaNet is a
+    # direct-URL speaker model.
+    shipped = {key: value for key, value in direct.items() if key != "NEMO_SPEECH_MODEL_INDEX"}
+    shipped_listing = run(binary, shipped, "model", "list", "--json")
+    assert shipped_listing.returncode == 0, shipped_listing.stderr
+    shipped_models = json.loads(shipped_listing.stdout)["models"]
+    for item in shipped_models:
+        assert item["description"], item["repo"]
+        assert item["size_bytes"] > 0 and item["downloaded"] is False and item["path"] is None
+    titanet = next(item for item in shipped_models if item["name"] == "titanet-large")
+    assert titanet["role"] == "speaker" and titanet["default"] is True
+    assert titanet["license"] == "CC-BY-4.0" and "GGUF" in titanet["notice"]
+    assert titanet["source"].startswith("https://github.com/")
+    assert titanet["source"].endswith("/titanet-large.f32.gguf")
+    defaults = [item["name"] for item in shipped_models if item["default"]]
+    assert {"nemotron-3.5", "nemotron-3-diarization", "titanet-large"} <= set(defaults)
 
 
 def main() -> None:
@@ -228,6 +409,7 @@ def main() -> None:
             "tiny-tts.gguf": TTS_PAYLOAD,
             "tiny-tts.nemo": tokenizer_tar,
             "tiny-codec.gguf": CODEC_PAYLOAD,
+            "tiny-speaker.gguf": SPEAKER_PAYLOAD,
         }
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ArtifactHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -241,6 +423,8 @@ def main() -> None:
             }
         )
         try:
+            check_direct_url_entries(binary, environment, root)
+
             plain_listing = run(binary, environment, "model", "list")
             assert plain_listing.returncode == 0, plain_listing.stderr
             assert "ASR — transcribe, bench, serve" in plain_listing.stdout

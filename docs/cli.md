@@ -17,9 +17,53 @@ nemo-speech model list
 nemo-speech --json model list
 ```
 
-The human output is grouped by ASR, diarization, and TTS. `*` marks models used
-by default. The JSON form also exposes every alias, artifact role, applicable
-command, companion, pinned revision, and license.
+The human output is grouped by ASR, diarization, speaker embeddings, and TTS.
+`*` marks models used by default. The JSON form also exposes every alias,
+artifact role, applicable command, companion, pinned revision, and license.
+
+`model list --json` (or `--json model list`) prints one object. Programs that
+manage models through the CLI rely on these fields; additional fields may be
+added:
+
+```json
+{
+  "model_dir": "/Users/me/Library/Caches/NeMoSpeech/models",
+  "defaults": {"asr": "nvidia/nemotron-3.5-asr-streaming-0.6b", "speaker": "...", ...},
+  "models": [
+    {
+      "name": "titanet-large",
+      "role": "speaker",
+      "description": "TitaNet-Large speaker embeddings (192-dim) ...",
+      "size_bytes": 88457024,
+      "downloaded": false,
+      "path": null,
+      "default": true,
+      "license": "CC-BY-4.0",
+      "source": "https://github.com/muthmann/NeMo-Speech.cpp/releases/download/models-titanet-large-1/titanet-large.f32.gguf",
+      "notice": "TitaNet-Large by NVIDIA ... Converted from .nemo to GGUF ...",
+      "repo": "nvidia/speakerverification_en_titanet_large",
+      "aliases": ["titanet-large", "titanet"],
+      "revision": "0dc382f40121a5fbd34db10a2bb04d826c2be6a8",
+      "license_url": "https://huggingface.co/nvidia/speakerverification_en_titanet_large",
+      "companions": [], "roles": ["speaker"], "commands": ["serve"], "default_for": ["speaker"]
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `model_dir` | absolute cache directory (`NEMO_SPEECH_MODEL_DIR` or the platform default) |
+| `name` | short name, accepted by `pull`, `rm`, `--asr-model`, `--diar-model`, and `--spk-model` |
+| `role` | main role: `asr`, `diarization`, `speaker`, `tts`, or `codec` |
+| `size_bytes` | total download size, companions included |
+| `downloaded` | every file `pull` would fetch is present with the pinned size (loading still checks SHA-256) |
+| `path` | absolute path of the main GGUF when downloaded, else `null` |
+| `default` | the model used for its role when no model is named |
+| `license`, `source`, `notice` | license name, download origin (Hugging Face repository or direct URL), attribution text or `null` |
+
+Inference downloads a missing indexed model automatically. You can download it
+ahead of time with either a short name or the full repository ID:
 
 Inference downloads a missing indexed model automatically. You can download it
 ahead of time with either a short name or the full repository ID:
@@ -35,6 +79,54 @@ companion. Downloads use the system `curl` executable, follow HTTPS only,
 resume interrupted regular-file downloads, and are accepted only after the
 pinned size and SHA-256 match. Concurrent processes share per-artifact cache
 locks. Run `nemo-speech doctor` to confirm that `curl` is available.
+
+For a progress bar in another program, `--progress-json` prints one JSON object
+per line on stdout instead of the human progress output:
+
+```bash
+nemo-speech model pull titanet-large --progress-json
+```
+
+```text
+{"downloaded_bytes":0,"event":"progress","name":"titanet-large","total_bytes":88457024}
+{"downloaded_bytes":43999232,"event":"progress","name":"titanet-large","total_bytes":88457024}
+{"downloaded_bytes":88457024,"event":"progress","name":"titanet-large","total_bytes":88457024}
+{"cached":false,"event":"done","name":"titanet-large","path":"/Users/me/Library/Caches/NeMoSpeech/models/nvidia/speakerverification_en_titanet_large/0dc382f40121a5fbd34db10a2bb04d826c2be6a8/titanet-large.f32.gguf"}
+```
+
+`progress` events come at most four times per second and count every file the
+pull fetches (companions included); a cached model goes straight to its total.
+`done` names the main file. On failure the last line is
+`{"event":"error","name":...,"message":...,"type":...,"exit_code":N}`, the usual
+error also goes to stderr, and the exit code is non-zero (3 for an unknown
+model, 1 for download or verification failures).
+
+Remove a downloaded model to free disk space:
+
+```bash
+nemo-speech model rm nemotron-3.5
+nemo-speech --json model rm nemotron-3.5   # {"name", "removed": [paths], "freed_bytes"}
+```
+
+`rm` deletes only the files of that index entry (its artifacts, their
+verification markers, and partial downloads) from the pinned revision, then
+empty parent directories. Companions are separate entries. Nothing to remove
+is not an error (exit 0).
+
+### Speaker embeddings
+
+`titanet-large` (TitaNet-Large, CC-BY-4.0) computes the speaker embeddings that
+`serve --spk-model` exposes. It is not published on Hugging Face as GGUF, so its
+index entry downloads the converted file from a release of this fork (a direct
+`url` in the index; see the `notice` field for the attribution). Tests and
+mirrors can point direct-URL downloads elsewhere: `NEMO_SPEECH_MODEL_URL_PREFIX`
+replaces everything before the filename and accepts an HTTPS URL, a loopback
+HTTP URL, or a `file://` directory URL. Size and SHA-256 are checked the same
+way:
+
+```bash
+NEMO_SPEECH_MODEL_URL_PREFIX=file:///path/to/mirror nemo-speech model pull titanet-large
+```
 
 The cache location is platform-specific:
 

@@ -18,3 +18,5 @@ the server want [ASR configuration](../asr/configuration.md),
 - [Windows build notes](windows-build.md)
 - [`releasing.md`](releasing.md) - how the release workflow builds, checks, and
   publishes the binary archives.
+- [`macos-engine.md`](macos-engine.md) - the standalone macOS arm64 Metal
+  package (`scripts/package-macos.sh`) and its release workflow.

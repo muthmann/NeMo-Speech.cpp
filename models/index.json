@@ -3,6 +3,7 @@
   "defaults": {
     "asr": "nvidia/nemotron-3.5-asr-streaming-0.6b",
     "diarization": "nvidia/Nemotron-3-Diarization",
+    "speaker": "nvidia/speakerverification_en_titanet_large",
     "tts": "nvidia/magpie_tts_multilingual_357m",
     "codec": "nvidia/nemo-nano-codec-22khz-1.89kbps-21.5fps",
     "tokenizer": "nvidia/magpie_tts_multilingual_357m"
@@ -11,6 +12,7 @@
     {
       "repo": "nvidia/nemotron-3.5-asr-streaming-0.6b",
       "aliases": ["nemotron-3.5", "nemotron-asr"],
+      "description": "Nemotron 3.5 ASR, 0.6B, multilingual streaming RNNT (Q8_0)",
       "revision": "1c8deaecc64b91f034d73e08dd8b64625eb3395d",
       "license": "NVIDIA Open Model License (OpenMDW 1.1)",
       "license_url": "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b",
@@ -27,6 +29,7 @@
     {
       "repo": "nvidia/nemotron-speech-streaming-en-0.6b",
       "aliases": ["nemotron-en"],
+      "description": "Nemotron-Speech, 0.6B, English cache-aware streaming RNNT (Q8_0)",
       "revision": "ebe59e5a817142986528bbbee5dba8db7b38ed50",
       "license": "NVIDIA Open Model License",
       "license_url": "https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b",
@@ -43,6 +46,7 @@
     {
       "repo": "nvidia/parakeet-ctc-1.1b",
       "aliases": ["parakeet-ctc"],
+      "description": "Parakeet CTC, 1.1B, English offline CTC (Q8_0)",
       "revision": "20e63a0fed6aedba145b74b826dbd41df0941730",
       "license": "CC-BY-4.0",
       "license_url": "https://huggingface.co/nvidia/parakeet-ctc-1.1b",
@@ -59,6 +63,7 @@
     {
       "repo": "nvidia/parakeet-tdt-0.6b-v3",
       "aliases": ["parakeet-tdt"],
+      "description": "Parakeet TDT v3, 0.6B, 25 European languages, offline (Q8_0)",
       "revision": "541d1f99c6b0c3cd0b11a95167540bb8edefd82b",
       "license": "CC-BY-4.0",
       "license_url": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3",
@@ -75,6 +80,7 @@
     {
       "repo": "nvidia/Nemotron-3-Diarization",
       "aliases": ["nemotron-3-diarization", "nemotron-diar"],
+      "description": "Nemotron 3 Diarization, Sortformer v3, up to 8 speakers (Q8_0)",
       "revision": "f667ed73aee57d40cc39428eb768b4fd87a0a29e",
       "license": "NVIDIA Open Model License (OpenMDW 1.1)",
       "license_url": "https://huggingface.co/nvidia/Nemotron-3-Diarization",
@@ -91,6 +97,7 @@
     {
       "repo": "nvidia/diar_streaming_sortformer_4spk-v2",
       "aliases": ["sortformer", "sortformer-diar"],
+      "description": "Streaming Sortformer v2, up to 4 speakers (Q8_0)",
       "revision": "5240a64075176943f677d30fa2171c780229f341",
       "license": "CC-BY-4.0",
       "license_url": "https://huggingface.co/nvidia/diar_streaming_sortformer_4spk-v2",
@@ -105,8 +112,28 @@
       ]
     },
     {
+      "repo": "nvidia/speakerverification_en_titanet_large",
+      "aliases": ["titanet-large", "titanet"],
+      "description": "TitaNet-Large speaker embeddings (192-dim) for recognizing known speakers (F32)",
+      "revision": "0dc382f40121a5fbd34db10a2bb04d826c2be6a8",
+      "license": "CC-BY-4.0",
+      "license_url": "https://huggingface.co/nvidia/speakerverification_en_titanet_large",
+      "notice": "TitaNet-Large by NVIDIA (nvidia/speakerverification_en_titanet_large), licensed under CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/). Converted from .nemo to GGUF (F32) by the NeMo-Speech.cpp fork muthmann/NeMo-Speech.cpp: BatchNorm layers were folded into the preceding convolutions (numerically equivalent); no other changes.",
+      "artifacts": [
+        {
+          "role": "speaker",
+          "type": "file",
+          "filename": "titanet-large.f32.gguf",
+          "url": "https://github.com/muthmann/NeMo-Speech.cpp/releases/download/models-titanet-large-1/titanet-large.f32.gguf",
+          "size": 88457024,
+          "sha256": "4a3665c24bee69642e7af964134b3594c292fb969495e0d76a9ccd03ba0a30ba"
+        }
+      ]
+    },
+    {
       "repo": "nvidia/magpie_tts_multilingual_357m",
       "aliases": ["magpie", "magpie-tts"],
+      "description": "MagpieTTS multilingual, 357M, with tokenizer and NanoCodec (F16)",
       "revision": "19806879b16d3f2ccf28fb112b1bcd16a3c7923e",
       "license": "NVIDIA Open Model License",
       "license_url": "https://huggingface.co/nvidia/magpie_tts_multilingual_357m",
@@ -197,6 +224,7 @@
     {
       "repo": "nvidia/nemo-nano-codec-22khz-1.89kbps-21.5fps",
       "aliases": ["nano-codec", "nanocodec"],
+      "description": "NanoCodec 22 kHz audio codec for MagpieTTS",
       "revision": "fc00890b604aa2de298d2641ffc6c5f6caf8c4d7",
       "license": "NVIDIA Open Model License",
       "license_url": "https://huggingface.co/nvidia/nemo-nano-codec-22khz-1.89kbps-21.5fps",

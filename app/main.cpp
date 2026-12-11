@@ -186,7 +186,7 @@ main(int argc, char** argv) {
             return 0;
         }
         if (std::strcmp(argv[2], "pull") == 0) {
-            std::printf("Usage: %s pull REPO\n", argv[0]);
+            std::printf("Usage: %s pull REPO [--progress-json]\n", argv[0]);
         } else if (std::strcmp(argv[2], "model") == 0)
             print_model_help(argv[0]);
         else if (std::strcmp(argv[2], "doctor") == 0)

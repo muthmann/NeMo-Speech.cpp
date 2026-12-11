@@ -10,3 +10,4 @@ client_logs/
 
 # Locally converted models
 models/local/
+dist/

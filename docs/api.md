@@ -366,7 +366,8 @@ CTC timestamp head, like word timestamps.
 ## POST /v1/audio/speaker_embeddings
 
 TitaNet speaker embedding of an upload (or a slice of it). Requires
-`serve --spk-model FILE` with a GGUF converted by
+`serve --spk-model titanet-large` (downloaded on first use), or
+`--spk-model FILE` with a GGUF converted by
 `convert_model.py nvidia/speakerverification_en_titanet_large`.
 
 | Field | Type | Default | Description |

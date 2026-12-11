@@ -496,6 +496,9 @@ run_server(int argc, char** argv) {
                 diar_model.empty() ? diar_config.model_path : diar_model, "diarization",
                 "diarization model", false);
         });
+    const std::string speaker_path = resolve("speaker model", [&] {
+        return optional_model(spk_model, "speaker", "speaker model", false);
+    });
 #endif
 #if defined(NEMO_SPEECH_CLI_NMT)
     const bool nmt_requested =
@@ -622,8 +625,8 @@ run_server(int argc, char** argv) {
 #if defined(NEMO_SPEECH_CLI_DIAR)
     if (!standalone_diar.empty())
         engines.load_diarization(gpu, standalone_diar, diar_config.resolved_geometry());
-    if (!spk_model.empty())
-        engines.load_speaker(gpu, spk_model);
+    if (!speaker_path.empty())
+        engines.load_speaker(gpu, speaker_path);
 #endif
 #if defined(NEMO_SPEECH_CLI_NMT)
     if (!nmt_path.empty()) {
@@ -790,7 +793,7 @@ print_serve_help(const char* program) {
 #endif
 #if defined(NEMO_SPEECH_CLI_DIAR)
         "  --diar-model MODEL      Optional Sortformer path or indexed model\n"
-        "  --spk-model FILE        Optional TitaNet speaker-embedding GGUF\n"
+        "  --spk-model MODEL       Optional TitaNet path or indexed model\n"
 #endif
 #if defined(NEMO_SPEECH_CLI_TTS)
         "  --tts-model MODEL       Optional MagpieTTS path or indexed model\n"
